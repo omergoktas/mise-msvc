@@ -432,6 +432,11 @@ function M.install(root, version, options)
             end
         end
     end
+    -- A small program that prints the record, msvc-env, which a lazy tool
+    -- names in lazy_bins.
+    local bin = file.join_path(root, "bin")
+    file.mkdir(bin)
+    write(file.join_path(bin, "msvc-env.cmd"), '@type "%~dp0..\\' .. RECORD .. '"\n')
     write(
         file.join_path(root, RECORD),
         json.encode({
@@ -473,6 +478,7 @@ function M.env_keys(root)
     for _, path in ipairs(record.paths) do
         table.insert(keys, { key = "PATH", value = path })
     end
+    table.insert(keys, { key = "PATH", value = file.join_path(root, "bin") })
     return keys
 end
 

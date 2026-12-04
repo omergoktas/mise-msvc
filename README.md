@@ -12,7 +12,7 @@ msvc = "https://github.com/omergoktas/mise-msvc#<full commit SHA>"
 msvc = { version = "14.44", sdk = "10.0.22621.0", os = ["windows"] }
 ```
 
-Pin the plugin by a full commit SHA, as above, so every machine runs the same plugin code; `mise.lock` records the version alone.
+Pin the plugin by a full commit SHA, as above, so every machine runs the same plugin code; `mise.lock` records the version alone. To find Visual Studio only when a build needs it, make the tool lazy, waiting on the plugin's own program: `lazy = true, lazy_bins = ["msvc-env"]`.
 
 The version is the toolset's, such as `14.44`, which selects the newest installed 14.44.x, or a whole one, such as `14.44.35207`. Any edition of Visual Studio serves, Build Tools included, and the first install that holds the newest matching toolset wins. `mise ls-remote msvc` lists the toolset versions installed.
 
@@ -29,7 +29,7 @@ With **`env = "vcvars"`**, everything a build needs, as `vcvarsall.bat` sets it 
 
 - `INCLUDE`, `EXTERNAL_INCLUDE`, `LIB` and `LIBPATH`, which `cl`, `link`, `rc` and clang-cl read;
 - Microsoft's folder and version variables: `VSINSTALLDIR`, `VisualStudioVersion`, `VCINSTALLDIR`, `VCToolsInstallDir`, `VCToolsVersion`, `VCToolsRedistDir`, `WindowsSdkDir`, `WindowsSDKVersion`, `WindowsSDKLibVersion`, `WindowsSdkBinPath`, `WindowsSdkVerBinPath`, `WindowsLibPath`, `UniversalCRTSdkDir`, `UCRTVersion`, `VSCMD_ARG_HOST_ARCH` and `VSCMD_ARG_TGT_ARCH`, each spelled as `vcvarsall.bat` spells it, trailing backslash included;
-- the toolset's and the SDK's `bin` folders on `PATH`, with `cl`, `link`, `rc` and `mt`. The other folders `vcvarsall.bat` adds, Visual Studio's own CMake, Ninja, Git, vcpkg and LLVM among them, stay out, so they never stand in front of a project's own tools.
+- the toolset's and the SDK's `bin` folders on `PATH`, with `cl`, `link`, `rc` and `mt`, and the install's own `bin`, with `msvc-env`, which prints what the install recorded. The other folders `vcvarsall.bat` adds, Visual Studio's own CMake, Ninja, Git, vcpkg and LLVM among them, stay out, so they never stand in front of a project's own tools.
 
 With **`env = "paths"`**, the folder and version variables and the `PATH` folders alone, worked out without running `vcvarsall.bat`, and no `INCLUDE`, `LIB` or `LIBPATH`. This suits a build that names the folders itself, such as clang-cl with `/vctoolsdir`, `/winsdkdir` and `/winsdkversion` and lld-link with `/vctoolsdir:`, `/winsdkdir:` and `/winsdkversion:`, so that its build tree depends on no environment once configured.
 
