@@ -6,7 +6,7 @@ A [mise](https://mise.jdx.dev) environment plugin that finds an MSVC toolset and
 
 ```toml
 [plugins]
-msvc = "https://github.com/omergoktas/mise-msvc#<full commit SHA>"
+msvc = "https://github.com/omergoktas/mise-msvc/archive/<full commit SHA>.zip"
 
 [env]
 _.msvc = { version = "14.44", sdk = "10.0.22621.0" }
@@ -20,7 +20,7 @@ env._.msvc = { version = "14.44", sdk = "10.0.22621.0" }
 run = "cl"
 ```
 
-Pin the plugin by a full commit SHA, as above, so every machine runs the same plugin code. On Linux and macOS the plugin hands on nothing, so a task that runs on every system can name it.
+Pin the plugin by a full commit SHA, as above, so every machine runs the same plugin code. The archive URL needs no git on the machine, which a `#<commit>` git URL does. mise keeps an installed plugin when its URL changes, so after moving the pin, run `mise plugins install --force msvc <new URL>` on each machine. On Linux and macOS the plugin hands on nothing, so a task that runs on every system can name it.
 
 The version is the toolset's, such as `14.44`, which selects the newest installed 14.44.x, or a whole one, such as `14.44.35207`. Any edition of Visual Studio serves, Build Tools included, and the first install that holds the newest matching toolset wins.
 
