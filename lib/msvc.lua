@@ -283,13 +283,18 @@ end
 -- folders. The script runs from a batch file in the cache folder, which
 -- prints the environment after it, in UTF-8. Visual Studio's telemetry and
 -- debug output stay off, and the four compiler variables start empty, since
--- vcvarsall.bat adds to what it finds.
+-- vcvarsall.bat adds to what it finds. Windows' own folders come first on
+-- the script's PATH, since vcvarsall.bat runs Windows' programs, such as
+-- reg.exe and findstr.exe, by name, and on a PATH that lacks them, or that a
+-- shell wrote in its own form, it skips parts of the SDK without failing.
 local function capture_vcvars(folder, selection)
     local vcvarsall = file.join_path(selection.vs, "VC", "Auxiliary", "Build", "vcvarsall.bat")
     local marker = "__MISE_MSVC_ENVIRONMENT__"
     local script = file.join_path(folder, "capture.bat")
     write(script, table.concat({
         "@echo off",
+        'set "PATH=%SystemRoot%\\System32;%SystemRoot%;%SystemRoot%\\System32\\Wbem;'
+            .. '%SystemRoot%\\System32\\WindowsPowerShell\\v1.0;%PATH%"',
         "chcp 65001 >nul",
         "set VSCMD_SKIP_SENDTELEMETRY=1",
         "set VSCMD_DEBUG=",
@@ -331,7 +336,14 @@ local function capture_vcvars(folder, selection)
     -- for, and prints its errors without failing, so its result is checked.
     local tools_version = environment.VCToolsVersion or ""
     local sdk_version = (environment.WindowsSDKVersion or ""):gsub("\\+$", "")
-    if not environment.INCLUDE or not environment.LIB or tools_version ~= selection.toolset or sdk_version ~= selection.sdk then
+    if
+        not environment.INCLUDE
+        or not environment.LIB
+        or not environment.VCToolsInstallDir
+        or not environment.WindowsSdkDir
+        or tools_version ~= selection.toolset
+        or sdk_version ~= selection.sdk
+    then
         error(
             "vcvarsall.bat gave toolset " .. (tools_version ~= "" and tools_version or "none") .. " and SDK "
                 .. (sdk_version ~= "" and sdk_version or "none") .. " for " .. selection.toolset .. " and "
