@@ -2,9 +2,9 @@
 -- SPDX-License-Identifier: MIT
 -- Copyright (c) 2026 Ömer Göktaş
 
--- Finding Visual Studio, its MSVC toolsets and the Windows SDKs, working out
--- the environment that builds with one of each, and recording it in the
--- tool's install folder, which the hooks share.
+-- Finding Visual Studio, its MSVC toolsets and the Windows SDKs, and working
+-- out the environment that builds with one of each, kept in the plugin's
+-- cache folder by the options that asked for it.
 
 local cmd = require("cmd")
 local file = require("file")
@@ -13,8 +13,6 @@ local log = require("log")
 
 local M = {}
 
--- The file in the install folder that records the environment.
-local RECORD = "msvc.json"
 
 -- The variables a build reads beside PATH, each as vcvarsall.bat sets it.
 -- The four of the compiler and the linker come only from vcvarsall.bat; the
@@ -86,12 +84,16 @@ function M.host_arch()
     return vs_arch(RUNTIME.archType) or error("Visual Studio has no tools for " .. RUNTIME.archType, 0)
 end
 
--- What the options ask for, with the defaults filled in, as a table the
--- record keeps, so a changed option shows: the env mode (vcvars or paths),
--- the target architecture, the SDK version, or empty for the newest, and
--- whether a Preview of Visual Studio counts.
+-- What the options ask for, with the defaults filled in: the toolset
+-- version, the env mode (vcvars or paths), the target architecture, the SDK
+-- version, or empty for the newest, and whether a Preview of Visual Studio
+-- counts. An environment directive's options keep their TOML types, so true
+-- and "true" both count.
 function M.request(options)
     options = options or {}
+    if type(options.version) ~= "string" or options.version == "" then
+        error('the msvc plugin needs a toolset version, such as _.msvc = { version = "14.44" }', 0)
+    end
     local env = options.env or "vcvars"
     if env ~= "vcvars" and env ~= "paths" then
         error('the env option takes "vcvars" or "paths", not "' .. tostring(env) .. '"', 0)
@@ -104,10 +106,11 @@ function M.request(options)
         end
     end
     return {
+        version = options.version,
         env = env,
         target = target,
         sdk = options.sdk or "",
-        prerelease = options.prerelease == "true",
+        prerelease = options.prerelease == true or options.prerelease == "true",
     }
 end
 
@@ -144,25 +147,6 @@ end
 -- the request begins, as 14.44.35207 answers 14.44.
 local function answers(toolset, request)
     return toolset == request or toolset:sub(1, #request + 1) == request .. "."
-end
-
--- The toolset families installed, such as 14.44, newest first, for mise's
--- list of versions.
-function M.families()
-    local seen, result = {}, {}
-    for _, install in ipairs(M.installs(true)) do
-        for _, toolset in ipairs(toolsets(install.path)) do
-            local family = toolset:match("^(%d+%.%d+)")
-            if family and not seen[family] then
-                seen[family] = true
-                table.insert(result, family)
-            end
-        end
-    end
-    table.sort(result, function(a, b)
-        return compare(a, b) > 0
-    end)
-    return result
 end
 
 -- The folder of a toolset's compilers for a host and a target.
@@ -296,14 +280,14 @@ end
 
 -- Runs vcvarsall.bat once for the selection and returns the variables it
 -- set, in the order of COMPILER_VARIABLES and FOLDER_VARIABLES, and its PATH
--- folders. The script runs from a batch file of the install folder, which
+-- folders. The script runs from a batch file in the cache folder, which
 -- prints the environment after it, in UTF-8. Visual Studio's telemetry and
 -- debug output stay off, and the four compiler variables start empty, since
 -- vcvarsall.bat adds to what it finds.
-local function capture_vcvars(root, selection)
+local function capture_vcvars(folder, selection)
     local vcvarsall = file.join_path(selection.vs, "VC", "Auxiliary", "Build", "vcvarsall.bat")
     local marker = "__MISE_MSVC_ENVIRONMENT__"
-    local script = file.join_path(root, "capture.bat")
+    local script = file.join_path(folder, "capture.bat")
     write(script, table.concat({
         "@echo off",
         "chcp 65001 >nul",
@@ -403,14 +387,45 @@ local function work_out_paths(selection)
     return environment, paths
 end
 
--- Selects the toolset and the SDK for a version and the options, and
--- records the environment that builds with them in the install folder.
-function M.install(root, version, options)
-    if RUNTIME.osType ~= "windows" then
-        error('MSVC runs only on Windows; limit the tool to it with os = ["windows"] in mise.toml', 0)
+-- The cache file of a request, named by its options, in the plugin's cache
+-- folder, or in the system's temporary folder when mise gives it none.
+local function cache_file(request)
+    local folder = RUNTIME.cacheDirPath or os.getenv("TEMP") or "."
+    local name = table.concat({
+        request.version, request.sdk ~= "" and request.sdk or "newest", request.env, request.target,
+        request.prerelease and "prerelease" or "release",
+    }, "-")
+    return folder, file.join_path(folder, (name:gsub("[^%w%.%-]", "_")) .. ".json")
+end
+
+-- Whether a kept result still holds: its toolset's and its SDK's folders
+-- are still there, say after a Visual Studio update.
+local function still_valid(kept)
+    return kept
+        and kept.tools
+        and file.exists(kept.tools)
+        and file.exists(file.join_path(kept.kits, "Include", kept.sdk, "um", "windows.h"))
+end
+
+-- A folder with forward slashes and no trailing slash, for CMake and clang.
+local function plain(folder)
+    return (folder:gsub("\\", "/"):gsub("/+$", ""))
+end
+
+-- Selects the toolset and the SDK for the options and works out the
+-- environment that builds with them: by running vcvarsall.bat, or by
+-- working it out, as the env option says. The result is kept in the cache
+-- folder, and taken from there while it still holds, so vcvarsall.bat runs
+-- once for a set of options.
+local function result_for(request)
+    local folder, path = cache_file(request)
+    if file.exists(path) then
+        local ok, kept = pcall(json.decode, file.read(path))
+        if ok and still_valid(kept) then
+            return kept
+        end
     end
-    local request = M.request(options)
-    local selection = M.select_toolset(version, request)
+    local selection = M.select_toolset(request.version, request)
     selection.target = request.target
     selection.kits, selection.sdk = M.select_sdk(request)
     for _, install in ipairs(M.installs(true)) do
@@ -418,9 +433,10 @@ function M.install(root, version, options)
             selection.vs_version = install.version
         end
     end
+    file.mkdir(folder)
     local environment, paths
     if request.env == "vcvars" then
-        environment, paths = capture_vcvars(root, selection)
+        environment, paths = capture_vcvars(folder, selection)
     else
         environment, paths = work_out_paths(selection)
     end
@@ -432,79 +448,49 @@ function M.install(root, version, options)
             end
         end
     end
-    -- A small program that prints the record, msvc-env, which a lazy tool
-    -- names in lazy_bins.
-    local bin = file.join_path(root, "bin")
-    file.mkdir(bin)
-    write(file.join_path(bin, "msvc-env.cmd"), '@type "%~dp0..\\' .. RECORD .. '"\n')
-    write(
-        file.join_path(root, RECORD),
-        json.encode({
-            request = request,
-            visual_studio = selection.vs,
-            toolset = selection.toolset,
-            sdk = selection.sdk,
-            kits = selection.kits,
-            variables = variables,
-            paths = paths,
-        })
-    )
+    -- The plugin's own three, for a build that names the folders itself,
+    -- such as clang-cl's /vctoolsdir, /winsdkdir and /winsdkversion: plain
+    -- paths, since a quoted path that ends in a backslash escapes its quote.
+    table.insert(variables, { key = "MSVC_TOOLS_DIR", value = plain(selection.tools) })
+    table.insert(variables, { key = "MSVC_WINSDK_DIR", value = plain(selection.kits) })
+    table.insert(variables, { key = "MSVC_WINSDK_VERSION", value = selection.sdk })
+    local result = {
+        request = request,
+        visual_studio = selection.vs,
+        toolset = selection.toolset,
+        tools = selection.tools,
+        sdk = selection.sdk,
+        kits = selection.kits,
+        variables = variables,
+        paths = paths,
+    }
+    write(path, json.encode(result))
     log.info(
         "selected MSVC " .. selection.toolset .. " in " .. selection.vs .. " and Windows SDK " .. selection.sdk
             .. ", for " .. request.target .. " (" .. request.env .. ")"
     )
+    return result
 end
 
--- The record of an install, or nil.
-function M.record(root)
-    local path = file.join_path(root, RECORD)
-    if file.exists(path) then
-        return json.decode(file.read(path))
+-- The environment for the options, as MiseEnv returns it, which mise may
+-- cache until the kept result changes. Elsewhere than on Windows it is
+-- empty, so a project can name the plugin on every system.
+function M.environment(options)
+    if RUNTIME.osType ~= "windows" then
+        return { env = {}, cacheable = true }
     end
-    return nil
+    local request = M.request(options)
+    local result = result_for(request)
+    local _, path = cache_file(request)
+    return { env = result.variables, cacheable = true, watch_files = { path } }
 end
 
--- The variables and PATH folders an install records, as EnvKeys returns
--- them.
-function M.env_keys(root)
-    local record = M.record(root)
-    if not record then
+-- The PATH folders for the options, as MisePath returns them.
+function M.paths(options)
+    if RUNTIME.osType ~= "windows" then
         return {}
     end
-    local keys = {}
-    for _, variable in ipairs(record.variables) do
-        table.insert(keys, { key = variable.key, value = variable.value })
-    end
-    for _, path in ipairs(record.paths) do
-        table.insert(keys, { key = "PATH", value = path })
-    end
-    table.insert(keys, { key = "PATH", value = file.join_path(root, "bin") })
-    return keys
-end
-
--- Whether an install still answers its options, and its toolset and SDK are
--- still there. When not, mise runs PostInstall again, which selects anew.
-function M.satisfied(root, options)
-    local record = M.record(root)
-    if not record then
-        return { satisfied = false, reason = "the install has no record" }
-    end
-    local ok, request = pcall(M.request, options)
-    if not ok then
-        return { satisfied = true }
-    end
-    for _, key in ipairs({ "env", "target", "sdk", "prerelease" }) do
-        if record.request[key] ~= request[key] then
-            return { satisfied = false, reason = "the " .. key .. " option changed" }
-        end
-    end
-    local tools = file.join_path(record.visual_studio, "VC", "Tools", "MSVC", record.toolset)
-    if not file.exists(tools) then
-        return { satisfied = false, reason = "toolset " .. record.toolset .. " is gone" }
-    elseif not file.exists(file.join_path(record.kits, "Include", record.sdk, "um", "windows.h")) then
-        return { satisfied = false, reason = "Windows SDK " .. record.sdk .. " is gone" }
-    end
-    return { satisfied = true }
+    return result_for(M.request(options)).paths
 end
 
 return M
