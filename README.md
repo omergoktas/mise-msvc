@@ -33,7 +33,7 @@ The version is the toolset's, such as `14.44`, which selects the newest installe
 
 ## What It Hands On
 
-With **`env = "vcvars"`**, everything a build needs, as `vcvarsall.bat` sets it for the toolset, the SDK and the target. The plugin runs `vcvarsall.bat` once for a set of options and keeps the result in its cache folder, `$MISE_CACHE_DIR/plugins/msvc`, so a command pays nothing for it afterwards, until the toolset's or the SDK's folder goes away, say after a Visual Studio update, or `mise cache clear` empties the folder:
+With **`env = "vcvars"`**, everything a build needs, as `vcvarsall.bat` sets it for the toolset, the SDK and the target. The plugin runs `vcvarsall.bat` once for a set of options and keeps the result in its cache folder, `$MISE_CACHE_DIR/plugins/msvc`, so a command pays nothing for it afterwards, until the toolset's compiler for the target or the SDK goes away, say after a Visual Studio update, or `mise cache clear` empties the folder:
 
 - `INCLUDE`, `EXTERNAL_INCLUDE`, `LIB` and `LIBPATH`, which `cl`, `link`, `rc` and clang-cl read;
 - Microsoft's folder and version variables: `VSINSTALLDIR`, `VisualStudioVersion`, `VCINSTALLDIR`, `VCToolsInstallDir`, `VCToolsVersion`, `VCToolsRedistDir`, `WindowsSdkDir`, `WindowsSDKVersion`, `WindowsSDKLibVersion`, `WindowsSdkBinPath`, `WindowsSdkVerBinPath`, `WindowsLibPath`, `UniversalCRTSdkDir`, `UCRTVersion`, `VSCMD_ARG_HOST_ARCH` and `VSCMD_ARG_TGT_ARCH`, each spelled as `vcvarsall.bat` spells it, trailing backslash included;
@@ -46,7 +46,7 @@ With **`env = "paths"`**, the folder and version variables, the plugin's own thr
 
 - **The toolset or the SDK is missing:** the command stops and lists what it found. `vcvarsall.bat` itself would go on with other versions; the plugin checks its result and stops instead.
 - **An option changes:** the new set of options gets a result of its own.
-- **The toolset or the SDK goes away,** say after a Visual Studio update: the next command selects anew.
+- **The toolset's compiler for the target or the SDK goes away,** say after a Visual Studio update: the next command selects anew.
 
 ## Requirements
 

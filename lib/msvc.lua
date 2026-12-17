@@ -167,7 +167,7 @@ function M.select_toolset(version, request)
             local usable = file.exists(file.join_path(compiler_dir(tools, host, request.target), "cl.exe"))
             table.insert(found, "  " .. toolset .. " in " .. install.path .. (usable and "" or " (no " .. host .. " to " .. request.target .. " compilers)"))
             if usable and answers(toolset, version) and (not best or compare(toolset, best.toolset) > 0) then
-                best = { vs = install.path, toolset = toolset, tools = tools }
+                best = { vs = install.path, vs_version = install.version, toolset = toolset, tools = tools }
             end
         end
     end
@@ -241,6 +241,13 @@ local function write(path, text)
     handle:close()
 end
 
+-- math.random may start alike in every process, so a fresh table's address,
+-- which differs between processes, keeps two names apart.
+local function unique()
+    local address = tostring({}):match("(%x+)$") or ""
+    return tostring(os.time()) .. "-" .. address .. "-" .. tostring(math.random(100000, 999999))
+end
+
 -- vcvarsall.bat's name for a host and target pair, such as arm64 or
 -- amd64_arm64.
 local function vcvars_arch(host, target)
@@ -264,14 +271,10 @@ end
 -- The PATH folders vcvarsall.bat added that belong to the toolset or the
 -- SDK. Visual Studio's own CMake, Ninja, Git, vcpkg and LLVM, which it adds
 -- too, are left out, so they never stand in front of the project's own.
-local function toolset_paths(path, before, environment)
-    local old = {}
-    for entry in (before or ""):gmatch("[^;]+") do
-        old[entry:lower()] = true
-    end
+local function toolset_paths(path, environment)
     local result = {}
     for entry in path:gmatch("[^;]+") do
-        if not old[entry:lower()] and (within(entry, environment.VCToolsInstallDir) or within(entry, environment.WindowsSdkDir)) then
+        if within(entry, environment.VCToolsInstallDir) or within(entry, environment.WindowsSdkDir) then
             table.insert(result, entry)
         end
     end
@@ -282,35 +285,44 @@ end
 -- set, in the order of COMPILER_VARIABLES and FOLDER_VARIABLES, and its PATH
 -- folders. The script runs from a batch file in the cache folder, which
 -- prints the environment after it, in UTF-8. Visual Studio's telemetry and
--- debug output stay off, and the four compiler variables start empty, since
--- vcvarsall.bat adds to what it finds. Windows' own folders come first on
--- the script's PATH, since vcvarsall.bat runs Windows' programs, such as
--- reg.exe and findstr.exe, by name, and on a PATH that lacks them, or that a
--- shell wrote in its own form, it skips parts of the SDK without failing.
+-- debug output stay off. The script starts from none of the variables
+-- vcvarsall.bat sets, since it adds to some and takes others as they are,
+-- such as VSINSTALLDIR and WindowsSdkDir, so a Developer Prompt it runs in
+-- would change its result. Its PATH holds Windows' own folders alone, since
+-- vcvarsall.bat runs Windows' programs, such as reg.exe and findstr.exe, by
+-- name, and on a PATH that lacks them, or that a shell wrote in its own
+-- form, it skips parts of the SDK without failing.
 local function capture_vcvars(folder, selection)
     local vcvarsall = file.join_path(selection.vs, "VC", "Auxiliary", "Build", "vcvarsall.bat")
     local marker = "__MISE_MSVC_ENVIRONMENT__"
-    local script = file.join_path(folder, "capture.bat")
-    write(script, table.concat({
+    local script = file.join_path(folder, "capture-" .. unique() .. ".bat")
+    local lines = {
         "@echo off",
         'set "PATH=%SystemRoot%\\System32;%SystemRoot%;%SystemRoot%\\System32\\Wbem;'
-            .. '%SystemRoot%\\System32\\WindowsPowerShell\\v1.0;%PATH%"',
+            .. '%SystemRoot%\\System32\\WindowsPowerShell\\v1.0"',
         "chcp 65001 >nul",
+        'for /f "delims==" %%v in (\'set VSCMD_ 2^>nul\') do set "%%v="',
+        'for /f "delims==" %%v in (\'set __VSCMD_ 2^>nul\') do set "%%v="',
+        "set DevEnvDir=",
+    }
+    for _, list in ipairs({ COMPILER_VARIABLES, FOLDER_VARIABLES }) do
+        for _, name in ipairs(list) do
+            table.insert(lines, "set " .. name .. "=")
+        end
+    end
+    for _, line in ipairs({
         "set VSCMD_SKIP_SENDTELEMETRY=1",
-        "set VSCMD_DEBUG=",
-        "set VSCMD_TEST=",
-        "set INCLUDE=",
-        "set EXTERNAL_INCLUDE=",
-        "set LIB=",
-        "set LIBPATH=",
         'call "' .. vcvarsall .. '" ' .. vcvars_arch(M.host_arch(), selection.target) .. " " .. selection.sdk
             .. " -vcvars_ver=" .. selection.toolset,
         "echo " .. marker,
         "set",
         "",
-    }, "\n"))
+    }) do
+        table.insert(lines, line)
+    end
+    write(script, table.concat(lines, "\n"))
     local ok, out = pcall(cmd.exec, '"' .. script .. '"')
-    file.remove(script)
+    pcall(file.remove, script)
     if not ok then
         error("vcvarsall.bat failed: " .. tostring(out), 0)
     end
@@ -336,6 +348,7 @@ local function capture_vcvars(folder, selection)
     -- for, and prints its errors without failing, so its result is checked.
     local tools_version = environment.VCToolsVersion or ""
     local sdk_version = (environment.WindowsSDKVersion or ""):gsub("\\+$", "")
+    local target = (environment.VSCMD_ARG_TGT_ARCH or ""):lower()
     if
         not environment.INCLUDE
         or not environment.LIB
@@ -343,15 +356,17 @@ local function capture_vcvars(folder, selection)
         or not environment.WindowsSdkDir
         or tools_version ~= selection.toolset
         or sdk_version ~= selection.sdk
+        or target ~= selection.target
     then
         error(
-            "vcvarsall.bat gave toolset " .. (tools_version ~= "" and tools_version or "none") .. " and SDK "
-                .. (sdk_version ~= "" and sdk_version or "none") .. " for " .. selection.toolset .. " and "
-                .. selection.sdk .. ". It said:\n" .. said,
+            "vcvarsall.bat gave toolset " .. (tools_version ~= "" and tools_version or "none") .. ", SDK "
+                .. (sdk_version ~= "" and sdk_version or "none") .. " and target " .. (target ~= "" and target or "none")
+                .. " for " .. selection.toolset .. ", " .. selection.sdk .. " and " .. selection.target
+                .. ". It said:\n" .. said,
             0
         )
     end
-    return environment, toolset_paths(values.PATH or "", os.getenv("PATH"), environment)
+    return environment, toolset_paths(values.PATH or "", environment)
 end
 
 -- Works out the folder variables and the PATH folders that vcvarsall.bat
@@ -410,18 +425,55 @@ local function cache_file(request)
     return folder, file.join_path(folder, (name:gsub("[^%w%.%-]", "_")) .. ".json")
 end
 
--- Whether a kept result still holds: its toolset's and its SDK's folders
--- are still there, say after a Visual Studio update.
+-- Whether a kept result still holds: its toolset's compiler for this host
+-- and its target, and its SDK's windows.h, are still there, say after a
+-- Visual Studio update.
 local function still_valid(kept)
     return kept
         and kept.tools
-        and file.exists(kept.tools)
+        and type(kept.request) == "table"
+        and kept.request.target
+        and file.exists(file.join_path(compiler_dir(kept.tools, M.host_arch(), kept.request.target), "cl.exe"))
         and file.exists(file.join_path(kept.kits, "Include", kept.sdk, "um", "windows.h"))
 end
 
 -- A folder with forward slashes and no trailing slash, for CMake and clang.
 local function plain(folder)
     return (folder:gsub("\\", "/"):gsub("/+$", ""))
+end
+
+-- The result kept in a cache file, or nil when it is missing, unreadable or
+-- no longer holds.
+local function kept_result(path)
+    local ok, kept = pcall(function()
+        return json.decode(file.read(path))
+    end)
+    if ok and still_valid(kept) then
+        return kept
+    end
+end
+
+-- Writes a result into its cache file through a new file beside it, so no
+-- command reads half of one. A result another run put there first stays.
+local function keep(path, text)
+    local partial = path .. ".tmp-" .. unique()
+    local ok, err = pcall(write, partial, text)
+    if not ok then
+        pcall(os.remove, partial)
+        error(err, 0)
+    end
+    -- Windows refuses to rename onto a file that exists.
+    if not os.rename(partial, path) then
+        if not kept_result(path) then
+            os.remove(path)
+            local moved, why = os.rename(partial, path)
+            if not moved then
+                pcall(os.remove, partial)
+                error("cannot write " .. path .. ": " .. tostring(why), 0)
+            end
+        end
+        pcall(os.remove, partial)
+    end
 end
 
 -- Selects the toolset and the SDK for the options and works out the
@@ -431,20 +483,13 @@ end
 -- once for a set of options.
 local function result_for(request)
     local folder, path = cache_file(request)
-    if file.exists(path) then
-        local ok, kept = pcall(json.decode, file.read(path))
-        if ok and still_valid(kept) then
-            return kept
-        end
+    local kept = kept_result(path)
+    if kept then
+        return kept
     end
     local selection = M.select_toolset(request.version, request)
     selection.target = request.target
     selection.kits, selection.sdk = M.select_sdk(request)
-    for _, install in ipairs(M.installs(true)) do
-        if install.path == selection.vs then
-            selection.vs_version = install.version
-        end
-    end
     file.mkdir(folder)
     local environment, paths
     if request.env == "vcvars" then
@@ -476,7 +521,7 @@ local function result_for(request)
         variables = variables,
         paths = paths,
     }
-    write(path, json.encode(result))
+    keep(path, json.encode(result))
     log.info(
         "selected MSVC " .. selection.toolset .. " in " .. selection.vs .. " and Windows SDK " .. selection.sdk
             .. ", for " .. request.target .. " (" .. request.env .. ")"
@@ -485,8 +530,9 @@ local function result_for(request)
 end
 
 -- The environment for the options, as MiseEnv returns it, which mise may
--- cache until the kept result changes. Elsewhere than on Windows it is
--- empty, so a project can name the plugin on every system.
+-- cache until the kept result changes or the toolset's compiler or the
+-- SDK's windows.h goes away. Elsewhere than on Windows it is empty, so a
+-- project can name the plugin on every system.
 function M.environment(options)
     if RUNTIME.osType ~= "windows" then
         return { env = {}, cacheable = true }
@@ -494,7 +540,15 @@ function M.environment(options)
     local request = M.request(options)
     local result = result_for(request)
     local _, path = cache_file(request)
-    return { env = result.variables, cacheable = true, watch_files = { path } }
+    return {
+        env = result.variables,
+        cacheable = true,
+        watch_files = {
+            path,
+            file.join_path(compiler_dir(result.tools, M.host_arch(), request.target), "cl.exe"),
+            file.join_path(result.kits, "Include", result.sdk, "um", "windows.h"),
+        },
+    }
 end
 
 -- The PATH folders for the options, as MisePath returns them.

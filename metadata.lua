@@ -8,7 +8,7 @@
 -- comes from Microsoft's installer, and the plugin only finds it.
 PLUGIN = {
     name = "msvc",
-    version = "2.0.1",
+    version = "2.0.2",
     description = "Select an installed MSVC toolset and Windows SDK by version and hand on their environment",
     homepage = "https://github.com/omergoktas/mise-msvc",
     license = "MIT",
